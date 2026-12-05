@@ -22,6 +22,7 @@ object LlamaEngine {
 
     private external fun nativeInitBackend()
     private external fun nativeGetLoadedBackend(): String
+    private external fun nativeGetLastError(): String
     private external fun nativeLoadModel(
         modelPath: String,
         nThreads: Int,
@@ -44,6 +45,8 @@ object LlamaEngine {
         private set
     var loadedBackendName: String = "detectando..."
         private set
+    var lastError: String = ""
+        private set
 
     // Performance and reasoning flags
     var isThinkDisabled: Boolean = true
@@ -59,6 +62,11 @@ object LlamaEngine {
             } catch (_: Exception) {
                 "Padrão"
             }
+            lastError = try {
+                nativeGetLastError()
+            } catch (_: Exception) {
+                ""
+            }
             Log.i(TAG, "Backend ativo: $loadedBackendName")
         } catch (e: Exception) {
             Log.e(TAG, "initBackend error: ${e.message}")
@@ -71,9 +79,15 @@ object LlamaEngine {
                 nativeLoadModel(path, threads, contextSize, gpuLayers)
             } catch (e: Exception) {
                 Log.e(TAG, "nativeLoadModel error: ${e.message}")
+                lastError = e.message ?: "Erro desconhecido"
                 false
             }
             isModelLoaded = success
+            lastError = try {
+                nativeGetLastError()
+            } catch (_: Exception) {
+                lastError
+            }
             if (success) {
                 currentModelName = path.substringAfterLast("/")
                 loadedBackendName = try {

@@ -26,7 +26,7 @@
 4. [Benefícios de uma IA Local com API Própria](#-benefícios-de-uma-ia-local-com-api-própria)
 5. [Dependências e Requisitos](#-dependências-e-requisitos)
 6. [Instalação das Dependências (Passo a Passo)](#-instalação-das-dependências-passo-a-passo)
-7. [Scripts Automatizados (Batch .bat e Shell .sh)](#-scripts-automatizados-batch-bat-e-shell-sh)
+7. [Scripts Automatizados (.ps1, .bat e .sh)](#-scripts-automatizados-ps1-bat-e-sh)
 8. [Como Usar a API OpenAI Local](#-como-usar-a-api-openai-local)
 9. [Guia de Arquitetura, Pastas e Binários .so (DOCS)](DOCS/ARQUITETURA_E_BINARIOS_SO.md)
 
@@ -50,8 +50,8 @@ Para atingir a máxima performance e estabilidade contínua de servidor (24/7 em
 
 | Componente | Origem | Descrição / Papel no Projeto |
 | :--- | :--- | :--- |
-| **`app/src/main/jniLibs/arm64-v8a/*.so`** | **Reaproveitado do PocketPAL** | Binários C++ compilados para ARM64 com suporte a instruções avançadas: `librnllama_v8_2_dotprod_i8mm.so` (DotProd + i8mm), `librnllama_v8_2_dotprod.so`, `librnllama_v8_2.so` (FP16), `librnllama_v8.so` e variantes com suporte a OpenCL/Hexagon NPU. |
-| **`app/src/main/cpp/include/*.h`** | **Reaproveitado do PocketPAL** | Headers C/C++ da biblioteca GGML / llama.cpp (`llama.h`, `ggml.h`, `gguf.h`, `ggml-alloc.h`, `ggml-cpu.h`, `ggml-backend.h`, `ggml-opt.h`) que definem as estruturas de dados dos tensores e do modelo. |
+| **`app/src/main/jniLibs/arm64-v8a/*.so`** | **Compilado do `llama.cpp` (`build_llama_so.ps1`)** | Binários C++ monolíticos compilados para ARM64 com suporte a instruções avançadas: `libllama_v8_2_dotprod_i8mm.so` (DotProd + i8mm), `libllama_v8_2_dotprod.so`, `libllama_v8_2.so` (FP16) e `libllama_v8.so` (Baseline). |
+| **`app/src/main/cpp/include/*.h`** | **Sincronizado do `llama.cpp` (`build_llama_so.ps1`)** | Headers C/C++ da biblioteca GGML / llama.cpp (`llama.h`, `llama-cpp.h`, `ggml.h`, `gguf.h`, `ggml-alloc.h`, `ggml-cpu.h`, `ggml-backend.h`, `ggml-opt.h`). |
 | **`app/src/main/res/mipmap-*/ic_launcher.png`** | **Reaproveitado do PocketPAL** | Ícones de identidade visual do aplicativo. |
 | **`app/src/main/cpp/llama-jni.cpp`** | ⚡ **Desenvolvido do Zero (Nativo)** | Ponte JNI personalizada com **carregador dinâmico (`dlopen`/`dlsym`)**. Inspeciona `/proc/cpuinfo` em tempo de execução para selecionar automaticamente a biblioteca `.so` mais rápida suportada pelo hardware do aparelho, além de gerenciar tokenização, amostragem e cancelamento. |
 | **`HttpApiServer.kt`** | ⚡ **Desenvolvido do Zero (Nativo)** | Servidor HTTP leve embutido usando **NanoHTTPD**. Implementa endpoints `/health`, `/v1/models`, `/v1/chat/completions` (com suporte a SSE - Server-Sent Events para streaming em tempo real) e cabeçalhos de CORS. |
@@ -73,7 +73,7 @@ sequenceDiagram
     participant Http as HttpApiServer (NanoHTTPD)
     participant Engine as LlamaEngine (Kotlin)
     participant JNI as llama-jni.cpp (C++)
-    participant GGML as librnllama_*.so (ARM NEON/i8mm)
+    participant GGML as libllama_*.so (ARM NEON/i8mm)
     participant Modelo as Modelo GGUF (RAM)
 
     Cliente->>Http: POST /v1/chat/completions (JSON com messages e stream=true)
@@ -106,7 +106,7 @@ sequenceDiagram
    - Transforma a lista de mensagens no formato padrão aceito pelo modelo: `<|im_start|>role\ncontent<|im_end|>`.
    - **Bypass de Pensamento**: Se ativado, pré-injeta `<think>\n</think>` no início da mensagem do assistente. Isso faz com que modelos baseados em raciocínio (como DeepSeek-R1) pulem o bloco de raciocínio interno e entreguem a resposta objetiva imediatamente.
 3. **Ponte JNI (`llama-jni.cpp`)**: A string UTF-8 é convertida em tokens inteiros usando o vocabulário carregado em memória.
-4. **Cálculo de Tensores (`librnllama_*.so`)**: Os tokens entram no contexto de memória (KV cache). O GGML utiliza as extensões de vetorização de hardware do seu processador ARM para computar a matriz de probabilidades (logits).
+4. **Cálculo de Tensores (`libllama_*.so`)**: Os tokens entram no contexto de memória (KV cache). O GGML utiliza as extensões de vetorização de hardware do seu processador ARM para computar a matriz de probabilidades (logits).
 5. **Streaming em Tempo Real**: À medida que cada token é previsto, ele é decodificado para texto e despachado imediatamente através de uma `PipedInputStream`/`PipedOutputStream` via protocolo Server-Sent Events (SSE), criando o efeito de digitação instantânea para o usuário.
 
 ---
@@ -182,7 +182,7 @@ Se você for compilar via terminal ou usar o script `build_and_install.bat`, cer
   ```
 ---
 
-## ⚡ Scripts Automatizados (Batch .bat e Shell .sh)
+## ⚡ Scripts Automatizados (.ps1, .bat e .sh)
 
 Para facilitar a vida de quem não quer abrir a IDE toda vez que for compilar ou testar, foram criados scripts prontos na raiz do repositório:
 
@@ -217,6 +217,25 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 # Testar a API
 ./test_api.sh 192.168.1.50:8080
 ```
+
+### 4. Scripts PowerShell do `llama.cpp` (`build_llama_so.ps1` e `build_llama_win_cpu_gpu.ps1`)
+Para recompilar a engine diretamente a partir do código-fonte (`C:\llama\llama.cpp`), use os scripts descritos em detalhes em [DOCS/ARQUITETURA_E_BINARIOS_SO.md](DOCS/ARQUITETURA_E_BINARIOS_SO.md):
+
+- **Android (`arm64-v8a` `.so` monolíticos + headers em `app/src/main/cpp/include`):**
+  ```powershell
+  .\build_llama_so.ps1
+  # Ou compilação limpa após `git pull` em C:\llama\llama.cpp:
+  .\build_llama_so.ps1 -CleanBuild
+  ```
+
+- **Windows Release portátil (CPU multi-variante + GPU CUDA, estilo `mozilla-ai/llamafile`):**
+  ```powershell
+  # Release portátil completa (gera C:\llama\release-win-cpu-gpu e .zip):
+  .\build_llama_win_cpu_gpu.ps1
+
+  # Build rápida focada na RTX 3060 (86-real) já instalando em C:\llama\bin\Release:
+  .\build_llama_win_cpu_gpu.ps1 -CudaArch "86-real" -InstallToBin
+  ```
 
 ---
 

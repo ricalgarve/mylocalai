@@ -6,6 +6,10 @@
 #include <algorithm>
 #include <fstream>
 #include <sstream>
+#include <mutex>
+#include <cerrno>
+#include <cstring>
+#include <unistd.h>
 #include <android/log.h>
 #include "llama.h"
 
@@ -15,9 +19,32 @@
 
 static void * g_llama_lib = nullptr;
 static std::string g_loaded_backend_name = "none";
+static std::string g_last_error;
+static std::mutex g_init_mutex;
+static std::mutex g_log_mutex;
 static struct llama_model * g_model = nullptr;
 static struct llama_context * g_context = nullptr;
 static std::atomic<bool> g_stop_requested(false);
+
+static void android_llama_log_callback(enum ggml_log_level level, const char * text, void * user_data) {
+    (void) user_data;
+    if (!text) return;
+    if (level == GGML_LOG_LEVEL_ERROR) {
+        LOGE("%s", text);
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        std::string msg(text);
+        while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r')) {
+            msg.pop_back();
+        }
+        if (!msg.empty()) {
+            g_last_error = msg;
+        }
+    } else if (level == GGML_LOG_LEVEL_WARN) {
+        __android_log_print(ANDROID_LOG_WARN, TAG, "%s", text);
+    } else if (level == GGML_LOG_LEVEL_INFO) {
+        LOGI("%s", text);
+    }
+}
 
 // Function pointers for dynamic backend binding
 static void (*fn_llama_backend_init)(void) = nullptr;
@@ -46,18 +73,15 @@ static void (*fn_llama_sampler_accept)(struct llama_sampler *, llama_token) = nu
 static bool (*fn_llama_vocab_is_eog)(const struct llama_vocab *, llama_token) = nullptr;
 static llama_token (*fn_llama_vocab_eos)(const struct llama_vocab *) = nullptr;
 static int32_t (*fn_llama_token_to_piece)(const struct llama_vocab *, llama_token, char *, int32_t, int32_t, bool) = nullptr;
-static struct llama_batch_ext * (*fn_llama_batch_ext_init)(struct llama_context *) = nullptr;
-static void (*fn_llama_batch_ext_free)(struct llama_batch_ext *) = nullptr;
-static void (*fn_llama_batch_ext_clear)(struct llama_batch_ext *) = nullptr;
-static int32_t (*fn_llama_batch_ext_add_token)(struct llama_batch_ext *, llama_seq_id, llama_token) = nullptr;
-static bool (*fn_llama_batch_ext_set_pos)(struct llama_batch_ext *, int32_t, const llama_pos *) = nullptr;
-static bool (*fn_llama_batch_ext_set_output_logits)(struct llama_batch_ext *, int32_t, bool) = nullptr;
-static int32_t (*fn_llama_process)(struct llama_context *, enum llama_process_type, struct llama_batch_ext *) = nullptr;
+static struct llama_batch (*fn_llama_batch_init)(int32_t, int32_t, int32_t) = nullptr;
+static void (*fn_llama_batch_free)(struct llama_batch) = nullptr;
+static int32_t (*fn_llama_decode)(struct llama_context *, struct llama_batch) = nullptr;
+static void (*fn_llama_log_set)(ggml_log_callback, void *) = nullptr;
 
-static bool load_symbols(void * handle) {
+static bool load_symbols(void * handle, std::string & out_err) {
     #define BIND(name) \
         fn_##name = (decltype(fn_##name))dlsym(handle, #name); \
-        if (!fn_##name) { LOGE("Symbol not found: %s", #name); return false; }
+        if (!fn_##name) { out_err = std::string("Symbol not found: ") + #name; LOGE("%s", out_err.c_str()); return false; }
 
     BIND(llama_backend_init);
     BIND(llama_backend_free);
@@ -85,19 +109,18 @@ static bool load_symbols(void * handle) {
     BIND(llama_vocab_is_eog);
     BIND(llama_vocab_eos);
     BIND(llama_token_to_piece);
-    BIND(llama_batch_ext_init);
-    BIND(llama_batch_ext_free);
-    BIND(llama_batch_ext_clear);
-    BIND(llama_batch_ext_add_token);
-    BIND(llama_batch_ext_set_pos);
-    BIND(llama_batch_ext_set_output_logits);
-    BIND(llama_process);
+    BIND(llama_batch_init);
+    BIND(llama_batch_free);
+    BIND(llama_decode);
+
+    fn_llama_log_set = (decltype(fn_llama_log_set))dlsym(handle, "llama_log_set");
 
     #undef BIND
     return true;
 }
 
 static bool init_best_backend() {
+    std::lock_guard<std::mutex> lock(g_init_mutex);
     if (g_llama_lib) return true;
 
     std::string cpuinfo;
@@ -110,51 +133,64 @@ static bool init_best_backend() {
 
     std::vector<std::pair<std::string, std::string>> candidates;
     if (cpuinfo.find("i8mm") != std::string::npos) {
-        candidates.push_back({"librnllama_v8_2_dotprod_i8mm.so", "ARMv8.2 + DotProd + i8mm (Ultra Rápido)"});
+        candidates.push_back({"libllama_v8_2_dotprod_i8mm.so", "ARMv8.2 + DotProd + i8mm (Ultra Rápido)"});
     }
     if (cpuinfo.find("asimddp") != std::string::npos || cpuinfo.find("dotprod") != std::string::npos) {
-        candidates.push_back({"librnllama_v8_2_dotprod.so", "ARMv8.2 + DotProd (Hardware Acelerado)"});
+        candidates.push_back({"libllama_v8_2_dotprod.so", "ARMv8.2 + DotProd (Hardware Acelerado)"});
     }
     if (cpuinfo.find("fphp") != std::string::npos || cpuinfo.find("asimdhp") != std::string::npos) {
-        candidates.push_back({"librnllama_v8_2.so", "ARMv8.2 FP16"});
+        candidates.push_back({"libllama_v8_2.so", "ARMv8.2 FP16"});
     }
-    candidates.push_back({"librnllama_v8.so", "ARMv8 Baseline"});
-    candidates.push_back({"librnllama.so", "Padrão"});
+    candidates.push_back({"libllama_v8.so", "ARMv8 Baseline"});
 
+    std::string errors;
     for (const auto & item : candidates) {
         const std::string & lib_name = item.first;
         const std::string & desc = item.second;
+        dlerror();
         void * handle = dlopen(lib_name.c_str(), RTLD_NOW | RTLD_GLOBAL);
         if (handle) {
-            if (load_symbols(handle)) {
+            std::string sym_err;
+            if (load_symbols(handle, sym_err)) {
                 g_llama_lib = handle;
                 g_loaded_backend_name = desc;
+                if (fn_llama_log_set) {
+                    fn_llama_log_set(android_llama_log_callback, nullptr);
+                }
                 LOGI("Backend carregado com sucesso: %s (%s)", lib_name.c_str(), desc.c_str());
                 break;
             } else {
+                if (!errors.empty()) errors += " | ";
+                errors += lib_name + ": " + sym_err;
                 dlclose(handle);
             }
         } else {
-            LOGI("dlopen %s ignorado: %s", lib_name.c_str(), dlerror());
+            const char * err = dlerror();
+            std::string err_str = err ? err : "unknown dlerror";
+            if (!errors.empty()) errors += " | ";
+            errors += lib_name + ": " + err_str;
+            LOGI("dlopen %s ignorado: %s", lib_name.c_str(), err_str.c_str());
         }
     }
 
     if (!g_llama_lib) {
-        LOGE("Nenhuma biblioteca nativa de aceleração pôde ser carregada.");
+        g_last_error = "Falha ao carregar backend nativo: " + errors;
+        LOGE("%s", g_last_error.c_str());
         return false;
     }
 
     return true;
 }
 
-static void batch_set_tokens(llama_batch_ext * batch, const llama_token * tokens, int32_t n_tokens, llama_pos pos_0) {
-    fn_llama_batch_ext_clear(batch);
+static void batch_set_tokens(llama_batch & batch, const llama_token * tokens, int32_t n_tokens, llama_pos pos_0, bool output_last) {
+    batch.n_tokens = n_tokens;
     for (int32_t i = 0; i < n_tokens; ++i) {
-        const int32_t idx = fn_llama_batch_ext_add_token(batch, 0, tokens[i]);
-        const llama_pos pos = pos_0 + i;
-        fn_llama_batch_ext_set_pos(batch, idx, &pos);
+        batch.token[i]     = tokens[i];
+        batch.pos[i]       = pos_0 + i;
+        batch.n_seq_id[i]  = 1;
+        batch.seq_id[i][0] = 0;
+        batch.logits[i]    = (output_last && i == n_tokens - 1) ? 1 : 0;
     }
-    fn_llama_batch_ext_set_output_logits(batch, n_tokens - 1, true);
 }
 
 extern "C" {
@@ -162,6 +198,12 @@ extern "C" {
 JNIEXPORT jstring JNICALL
 Java_com_pocketpal_server_LlamaEngine_nativeGetLoadedBackend(JNIEnv *env, jobject thiz) {
     return env->NewStringUTF(g_loaded_backend_name.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_pocketpal_server_LlamaEngine_nativeGetLastError(JNIEnv *env, jobject thiz) {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    return env->NewStringUTF(g_last_error.c_str());
 }
 
 JNIEXPORT void JNICALL
@@ -183,6 +225,11 @@ Java_com_pocketpal_server_LlamaEngine_nativeLoadModel(
     jint n_ctx,
     jint n_gpu_layers
 ) {
+    {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        g_last_error.clear();
+    }
+
     if (!init_best_backend()) {
         LOGE("Backend nativo não inicializado");
         return JNI_FALSE;
@@ -190,7 +237,15 @@ Java_com_pocketpal_server_LlamaEngine_nativeLoadModel(
 
     const char * path = env->GetStringUTFChars(model_path, nullptr);
     if (!path) {
-        LOGE("Caminho do modelo inválido");
+        g_last_error = "Caminho do modelo inválido (null)";
+        LOGE("%s", g_last_error.c_str());
+        return JNI_FALSE;
+    }
+
+    if (access(path, R_OK) != 0) {
+        g_last_error = std::string("Sem acesso ao arquivo (") + strerror(errno) + "): " + path;
+        LOGE("%s", g_last_error.c_str());
+        env->ReleaseStringUTFChars(model_path, path);
         return JNI_FALSE;
     }
 
@@ -213,7 +268,11 @@ Java_com_pocketpal_server_LlamaEngine_nativeLoadModel(
     env->ReleaseStringUTFChars(model_path, path);
 
     if (!g_model) {
-        LOGE("Falha ao carregar llama_model");
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        if (g_last_error.empty()) {
+            g_last_error = "llama_model_load_from_file retornou nullptr";
+        }
+        LOGE("Falha ao carregar llama_model: %s", g_last_error.c_str());
         return JNI_FALSE;
     }
 
@@ -223,11 +282,15 @@ Java_com_pocketpal_server_LlamaEngine_nativeLoadModel(
     cparams.n_ubatch = 512;
     cparams.n_threads = n_threads > 0 ? n_threads : 4;
     cparams.n_threads_batch = n_threads > 0 ? n_threads : 4;
-    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED; // Reduz largura de banda e acelera atenção
+    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO; // Habilita Flash Attention automaticamente quando suportado
 
     g_context = fn_llama_init_from_model(g_model, cparams);
     if (!g_context) {
-        LOGE("Falha ao criar llama_context");
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        if (g_last_error.empty()) {
+            g_last_error = "llama_init_from_model retornou nullptr (verifique memória RAM ou n_ctx)";
+        }
+        LOGE("Falha ao criar llama_context: %s", g_last_error.c_str());
         fn_llama_model_free(g_model);
         g_model = nullptr;
         return JNI_FALSE;
@@ -322,22 +385,18 @@ Java_com_pocketpal_server_LlamaEngine_nativeGenerate(
         fn_llama_sampler_chain_add(smpl, fn_llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
     }
 
-    llama_batch_ext * batch = fn_llama_batch_ext_init(g_context);
+    llama_batch batch = fn_llama_batch_init(512, 0, 1);
 
     // Prompt evaluation in chunks
     int32_t n_eval = 0;
     while (n_eval < n_prompt && !g_stop_requested.load()) {
         int32_t n_chunk = std::min((int32_t)512, n_prompt - n_eval);
-        batch_set_tokens(batch, prompt_tokens.data() + n_eval, n_chunk, n_eval);
-        if (n_eval + n_chunk < n_prompt) {
-            fn_llama_batch_ext_set_output_logits(batch, n_chunk - 1, false);
-        } else {
-            fn_llama_batch_ext_set_output_logits(batch, n_chunk - 1, true);
-        }
+        const bool is_last_chunk = (n_eval + n_chunk >= n_prompt);
+        batch_set_tokens(batch, prompt_tokens.data() + n_eval, n_chunk, n_eval, is_last_chunk);
 
-        if (fn_llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
-            LOGE("llama_process falhou nos tokens do prompt");
-            fn_llama_batch_ext_free(batch);
+        if (fn_llama_decode(g_context, batch) != 0) {
+            LOGE("llama_decode falhou nos tokens do prompt");
+            fn_llama_batch_free(batch);
             fn_llama_sampler_free(smpl);
             return;
         }
@@ -361,8 +420,17 @@ Java_com_pocketpal_server_LlamaEngine_nativeGenerate(
 
         char piece_buf[128] = {0};
         int piece_len = fn_llama_token_to_piece(vocab, new_token, piece_buf, sizeof(piece_buf), 0, false);
+        std::string piece_str;
         if (piece_len > 0) {
-            std::string piece_str(piece_buf, piece_len);
+            piece_str.assign(piece_buf, piece_len);
+        } else if (piece_len < 0) {
+            std::vector<char> large_buf(-piece_len);
+            int len2 = fn_llama_token_to_piece(vocab, new_token, large_buf.data(), (int32_t)large_buf.size(), 0, false);
+            if (len2 > 0) {
+                piece_str.assign(large_buf.data(), len2);
+            }
+        }
+        if (!piece_str.empty()) {
             jstring j_piece = env->NewStringUTF(piece_str.c_str());
             if (mid_on_token && j_piece) {
                 env->CallVoidMethod(callback, mid_on_token, j_piece);
@@ -374,17 +442,17 @@ Java_com_pocketpal_server_LlamaEngine_nativeGenerate(
             }
         }
 
-        batch_set_tokens(batch, &new_token, 1, n_pos);
+        batch_set_tokens(batch, &new_token, 1, n_pos, true);
         n_pos++;
         n_generated++;
 
-        if (fn_llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
-            LOGE("llama_process falhou na decodificação");
+        if (fn_llama_decode(g_context, batch) != 0) {
+            LOGE("llama_decode falhou na decodificação");
             break;
         }
     }
 
-    fn_llama_batch_ext_free(batch);
+    fn_llama_batch_free(batch);
     fn_llama_sampler_free(smpl);
 
     if (mid_on_complete && !env->ExceptionCheck()) {

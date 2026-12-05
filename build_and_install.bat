@@ -90,8 +90,10 @@ goto MENU
 
 :BUILD_RELEASE
 echo.
+echo [*] Encerrando Gradle Daemons pendentes...
+call gradlew.bat --stop >nul 2>nul
 echo [*] Compilando APK Release (C++ NDK + Kotlin)...
-call gradlew.bat assembleRelease
+call gradlew.bat assembleRelease --no-daemon
 if %errorlevel% neq 0 (
     echo [ERRO] Falha na compilação do APK Release!
     pause
@@ -105,8 +107,10 @@ goto MENU
 
 :BUILD_DEBUG
 echo.
+echo [*] Encerrando Gradle Daemons pendentes...
+call gradlew.bat --stop >nul 2>nul
 echo [*] Compilando APK Debug...
-call gradlew.bat assembleDebug
+call gradlew.bat assembleDebug --no-daemon
 if %errorlevel% neq 0 (
     echo [ERRO] Falha na compilação do APK Debug!
     pause
@@ -120,8 +124,10 @@ goto MENU
 
 :BUILD_AND_INSTALL
 echo.
+echo [*] Encerrando Gradle Daemons pendentes...
+call gradlew.bat --stop >nul 2>nul
 echo [*] Compilando APK Release...
-call gradlew.bat assembleRelease
+call gradlew.bat assembleRelease --no-daemon
 if %errorlevel% neq 0 (
     echo [ERRO] Falha na compilação.
     pause

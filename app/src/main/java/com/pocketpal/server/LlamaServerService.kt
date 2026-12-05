@@ -133,9 +133,13 @@ class LlamaServerService : Service() {
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                log("Inicializando backend nativo GGML...")
+                log("Inicializando backend nativo GGML (diag-v2)...")
                 LlamaEngine.initBackend()
                 log("Backend ativo: ${LlamaEngine.loadedBackendName}")
+                if (LlamaEngine.loadedBackendName == "none" && LlamaEngine.lastError.isNotBlank()) {
+                    log("Detalhe backend: ${LlamaEngine.lastError}")
+                }
+                log("Arquivo modelo: $modelPath")
                 log("Opções: Think Desabilitado = $disableThink | Stream Desabilitado = $disableStream")
                 if (!apiToken.isNullOrBlank()) {
                     log("Segurança: Autenticação por Bearer Token ATIVADA.")
@@ -146,7 +150,8 @@ class LlamaServerService : Service() {
                 log("Carregando modelo GGUF ($threads threads, ctx: $contextSize)...")
                 val loaded = LlamaEngine.loadModel(modelPath, threads, contextSize, gpuLayers = 0)
                 if (!loaded) {
-                    log("ERRO: Falha ao carregar o modelo. Verifique se o arquivo .gguf é válido e compatível.")
+                    val detail = if (LlamaEngine.lastError.isNotBlank()) " Detalhe: ${LlamaEngine.lastError}" else ""
+                    log("ERRO: Falha ao carregar o modelo. Verifique se o arquivo .gguf é válido e compatível.$detail")
                     stopSelf()
                     return@launch
                 }
