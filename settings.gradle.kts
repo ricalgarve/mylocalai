@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PocketPalServer"
+rootProject.name = "MyLocalAI"
 include(":app")

@@ -1,4 +1,4 @@
-package com.pocketpal.server
+package com.mylocalai.server
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -27,7 +27,7 @@ class LlamaServerService : Service() {
     companion object {
         const val ACTION_START = "ACTION_START"
         const val ACTION_STOP = "ACTION_STOP"
-        const val CHANNEL_ID = "pocketpal_server_channel"
+        const val CHANNEL_ID = "mylocalai_server_channel"
         const val NOTIFICATION_ID = 1001
 
         const val EXTRA_MODEL_PATH = "EXTRA_MODEL_PATH"
@@ -37,8 +37,11 @@ class LlamaServerService : Service() {
         const val EXTRA_DISABLE_THINK = "EXTRA_DISABLE_THINK"
         const val EXTRA_DISABLE_STREAM = "EXTRA_DISABLE_STREAM"
         const val EXTRA_API_TOKEN = "EXTRA_API_TOKEN"
+        const val EXTRA_ENABLE_API = "EXTRA_ENABLE_API"
 
         var isRunning: Boolean = false
+            private set
+        var isApiEnabled: Boolean = true
             private set
         var currentPort: Int = 8080
             private set
@@ -59,7 +62,7 @@ class LlamaServerService : Service() {
 
         try {
             val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketPalServer::WakeLock")?.apply {
+            wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MyLocalAI::WakeLock")?.apply {
                 setReferenceCounted(false)
                 acquire(12 * 60 * 60 * 1000L) // 12 hours max
             }
@@ -69,7 +72,7 @@ class LlamaServerService : Service() {
 
         try {
             val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            wifiLock = wifiManager?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "PocketPalServer::WifiLock")?.apply {
+            wifiLock = wifiManager?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "MyLocalAI::WifiLock")?.apply {
                 setReferenceCounted(false)
                 acquire()
             }
@@ -89,26 +92,27 @@ class LlamaServerService : Service() {
             val disableThink = intent.getBooleanExtra(EXTRA_DISABLE_THINK, true)
             val disableStream = intent.getBooleanExtra(EXTRA_DISABLE_STREAM, false)
             val apiToken = intent.getStringExtra(EXTRA_API_TOKEN)
+            val enableApi = intent.getBooleanExtra(EXTRA_ENABLE_API, true)
 
             LlamaEngine.isThinkDisabled = disableThink
             LlamaEngine.isStreamDisabled = disableStream
 
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(NOTIFICATION_ID, buildNotification(port), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                    startForeground(NOTIFICATION_ID, buildNotification(port, enableApi), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                 } else {
-                    startForeground(NOTIFICATION_ID, buildNotification(port))
+                    startForeground(NOTIFICATION_ID, buildNotification(port, enableApi))
                 }
             } catch (e: Exception) {
                 Log.w("LlamaServerService", "startForeground with type failed, falling back: ${e.message}")
                 try {
-                    startForeground(NOTIFICATION_ID, buildNotification(port))
+                    startForeground(NOTIFICATION_ID, buildNotification(port, enableApi))
                 } catch (e2: Exception) {
                     Log.e("LlamaServerService", "startForeground fallback failed: ${e2.message}")
                 }
             }
 
-            startServer(modelPath, port, threads, contextSize, disableThink, disableStream, apiToken)
+            startServer(modelPath, port, threads, contextSize, disableThink, disableStream, apiToken, enableApi)
         } else if (action == ACTION_STOP) {
             stopServer()
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -125,9 +129,11 @@ class LlamaServerService : Service() {
         contextSize: Int,
         disableThink: Boolean,
         disableStream: Boolean,
-        apiToken: String?
+        apiToken: String?,
+        enableApi: Boolean
     ) {
         currentPort = port
+        isApiEnabled = enableApi
         isRunning = true
         onStatusChangeListener?.invoke(true)
 
@@ -156,12 +162,18 @@ class LlamaServerService : Service() {
                     return@launch
                 }
                 log("Modelo carregado com sucesso! (${LlamaEngine.currentModelName})")
+                onStatusChangeListener?.invoke(true)
 
-                server = HttpApiServer(port, apiToken) { logMessage ->
-                    log(logMessage)
+                if (enableApi) {
+                    server = HttpApiServer(port, apiToken) { logMessage ->
+                        log(logMessage)
+                    }
+                    server?.start()
+                    log("Servidor HTTP ativo e escutando na porta $port")
+                } else {
+                    log("Modo somente Chat IA ativo (Servidor HTTP API desativado).")
                 }
-                server?.start()
-                log("Servidor HTTP ativo e escutando na porta $port")
+                onStatusChangeListener?.invoke(true)
             } catch (e: Throwable) {
                 log("ERRO ao iniciar servidor: ${e.message}")
                 Log.e("LlamaServerService", "Error during startServer", e)
@@ -193,7 +205,7 @@ class LlamaServerService : Service() {
         super.onDestroy()
     }
 
-    private fun buildNotification(port: Int): Notification {
+    private fun buildNotification(port: Int, enableApi: Boolean): Notification {
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -202,9 +214,15 @@ class LlamaServerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val contentText = if (enableApi) {
+            "Servindo API OpenAI local na porta $port"
+        } else {
+            "Modelo carregado para Chat IA local (API desativada)"
+        }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("MyLocal.AI Server Ativo")
-            .setContentText("Servindo API OpenAI local na porta $port")
+            .setContentTitle("MyLocal.AI Ativo")
+            .setContentText(contentText)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pendingIntent)
             .setOngoing(true)

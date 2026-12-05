@@ -196,18 +196,18 @@ static void batch_set_tokens(llama_batch & batch, const llama_token * tokens, in
 extern "C" {
 
 JNIEXPORT jstring JNICALL
-Java_com_pocketpal_server_LlamaEngine_nativeGetLoadedBackend(JNIEnv *env, jobject thiz) {
+Java_com_mylocalai_server_LlamaEngine_nativeGetLoadedBackend(JNIEnv *env, jobject thiz) {
     return env->NewStringUTF(g_loaded_backend_name.c_str());
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_pocketpal_server_LlamaEngine_nativeGetLastError(JNIEnv *env, jobject thiz) {
+Java_com_mylocalai_server_LlamaEngine_nativeGetLastError(JNIEnv *env, jobject thiz) {
     std::lock_guard<std::mutex> lock(g_log_mutex);
     return env->NewStringUTF(g_last_error.c_str());
 }
 
 JNIEXPORT void JNICALL
-Java_com_pocketpal_server_LlamaEngine_nativeInitBackend(JNIEnv *env, jobject thiz) {
+Java_com_mylocalai_server_LlamaEngine_nativeInitBackend(JNIEnv *env, jobject thiz) {
     if (!init_best_backend()) {
         LOGE("init_best_backend falhou!");
         return;
@@ -217,7 +217,7 @@ Java_com_pocketpal_server_LlamaEngine_nativeInitBackend(JNIEnv *env, jobject thi
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_pocketpal_server_LlamaEngine_nativeLoadModel(
+Java_com_mylocalai_server_LlamaEngine_nativeLoadModel(
     JNIEnv *env,
     jobject thiz,
     jstring model_path,
@@ -301,13 +301,13 @@ Java_com_pocketpal_server_LlamaEngine_nativeLoadModel(
 }
 
 JNIEXPORT void JNICALL
-Java_com_pocketpal_server_LlamaEngine_nativeStop(JNIEnv *env, jobject thiz) {
+Java_com_mylocalai_server_LlamaEngine_nativeStop(JNIEnv *env, jobject thiz) {
     g_stop_requested.store(true);
     LOGI("Parada de inferência solicitada.");
 }
 
 JNIEXPORT void JNICALL
-Java_com_pocketpal_server_LlamaEngine_nativeFree(JNIEnv *env, jobject thiz) {
+Java_com_mylocalai_server_LlamaEngine_nativeFree(JNIEnv *env, jobject thiz) {
     g_stop_requested.store(true);
     if (g_context && fn_llama_free) {
         fn_llama_free(g_context);
@@ -324,7 +324,7 @@ Java_com_pocketpal_server_LlamaEngine_nativeFree(JNIEnv *env, jobject thiz) {
 }
 
 JNIEXPORT void JNICALL
-Java_com_pocketpal_server_LlamaEngine_nativeGenerate(
+Java_com_mylocalai_server_LlamaEngine_nativeGenerate(
     JNIEnv *env,
     jobject thiz,
     jstring j_prompt,

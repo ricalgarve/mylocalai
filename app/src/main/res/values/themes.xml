@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.PocketPalServer" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+    <style name="Theme.MyLocalAI" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="colorPrimary">@color/primary_accent</item>
         <item name="colorPrimaryVariant">@color/primary_accent_hover</item>
         <item name="colorOnPrimary">@color/text_primary</item>

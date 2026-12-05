@@ -168,7 +168,7 @@ if %errorlevel% neq 0 (
 ) else (
     echo [SUCESSO] Aplicativo instalado com sucesso!
     echo [*] Abrindo o app no celular...
-    adb shell am start -n com.pocketpal.server/.MainActivity
+    adb shell am start -n com.mylocalai.server/.MainActivity
 )
 pause
 goto MENU

@@ -1,10 +1,10 @@
-package com.pocketpal.server
+package com.mylocalai.server
 
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
-import com.pocketpal.server.databinding.ItemChatAssistantBinding
-import com.pocketpal.server.databinding.ItemChatUserBinding
+import com.mylocalai.server.databinding.ItemChatAssistantBinding
+import com.mylocalai.server.databinding.ItemChatUserBinding
 
 data class ChatMessageModel(
     val role: String, // "user" or "assistant"

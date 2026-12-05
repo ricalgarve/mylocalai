@@ -1,4 +1,4 @@
-package com.pocketpal.server
+package com.mylocalai.server
 
 import android.Manifest
 import android.content.ClipData
@@ -19,7 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
-import com.pocketpal.server.databinding.ActivityMainBinding
+import com.mylocalai.server.databinding.ActivityMainBinding
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -35,6 +35,7 @@ class MainActivity : AppCompatActivity() {
     private val chatMessages = mutableListOf<ChatMessageModel>()
     private lateinit var chatAdapter: ChatAdapter
     private var isGenerating = false
+    private var isStartingServer = false
 
     private val filePickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -72,9 +73,15 @@ class MainActivity : AppCompatActivity() {
         binding.etThreads.setText(defaultThreads.toString())
 
         // Setup Switch toggles
+        binding.swEnableApiServer.isChecked = LlamaServerService.isApiEnabled
         binding.swDisableThink.isChecked = LlamaEngine.isThinkDisabled
         binding.swDisableStream.isChecked = LlamaEngine.isStreamDisabled
 
+        binding.swEnableApiServer.setOnCheckedChangeListener { _, _ ->
+            if (!LlamaServerService.isRunning) {
+                updateUIState(false)
+            }
+        }
         binding.swDisableThink.setOnCheckedChangeListener { _, isChecked ->
             LlamaEngine.isThinkDisabled = isChecked
         }
@@ -102,6 +109,7 @@ class MainActivity : AppCompatActivity() {
         setupChat()
         checkForExistingModel()
         updateUIState(LlamaServerService.isRunning)
+        updateChatUIState(LlamaServerService.isRunning)
 
         LlamaServerService.onLogListener = { logLine ->
             runOnUiThread {
@@ -115,10 +123,19 @@ class MainActivity : AppCompatActivity() {
 
         LlamaServerService.onStatusChangeListener = { running ->
             runOnUiThread {
+                if (!running || LlamaEngine.isModelLoaded) {
+                    isStartingServer = false
+                }
                 updateUIState(running)
                 updateChatUIState(running)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateUIState(LlamaServerService.isRunning)
+        updateChatUIState(LlamaServerService.isRunning)
     }
 
     private fun setupListeners() {
@@ -128,6 +145,12 @@ class MainActivity : AppCompatActivity() {
         binding.btnGoToServerTab.setOnClickListener { switchTab(isServer = true) }
 
         // Server tab actions
+        binding.headerSettings.setOnClickListener {
+            val isExpanded = binding.layoutSettingsContent.visibility == View.VISIBLE
+            binding.layoutSettingsContent.visibility = if (isExpanded) View.GONE else View.VISIBLE
+            binding.tvSettingsToggle.text = if (isExpanded) "▼" else "▲"
+        }
+
         binding.btnSelectModel.setOnClickListener {
             filePickerLauncher.launch(arrayOf("*/*"))
         }
@@ -228,9 +251,18 @@ class MainActivity : AppCompatActivity() {
             binding.bannerModelNotLoaded.visibility = View.GONE
             binding.etChatMessage.isEnabled = true
             binding.btnSendMessage.isEnabled = true
+        } else if (isRunning || isStartingServer) {
+            binding.tvChatModelInfo.text = "Carregando modelo..."
+            binding.bannerModelNotLoaded.visibility = View.VISIBLE
+            binding.tvBannerModelNotLoaded.text = "⏳ Carregando modelo na memória... aguarde alguns segundos."
+            binding.btnGoToServerTab.visibility = View.GONE
+            binding.etChatMessage.isEnabled = false
+            binding.btnSendMessage.isEnabled = false
         } else {
             binding.tvChatModelInfo.text = "Nenhum modelo ativo"
             binding.bannerModelNotLoaded.visibility = View.VISIBLE
+            binding.tvBannerModelNotLoaded.text = "⚠️ Inicie o servidor na aba 'Servidor API' para conversar com o modelo."
+            binding.btnGoToServerTab.visibility = View.VISIBLE
             binding.etChatMessage.isEnabled = false
             binding.btnSendMessage.isEnabled = false
         }
@@ -464,6 +496,7 @@ class MainActivity : AppCompatActivity() {
         val contextSize = binding.etContextSize.text.toString().toIntOrNull() ?: 2048
         val disableThink = binding.swDisableThink.isChecked
         val disableStream = binding.swDisableStream.isChecked
+        val enableApi = binding.swEnableApiServer.isChecked
         val apiToken = binding.etApiToken.text.toString().trim()
 
         // Persist token in SharedPreferences
@@ -483,21 +516,26 @@ class MainActivity : AppCompatActivity() {
             putExtra(LlamaServerService.EXTRA_DISABLE_THINK, disableThink)
             putExtra(LlamaServerService.EXTRA_DISABLE_STREAM, disableStream)
             putExtra(LlamaServerService.EXTRA_API_TOKEN, apiToken)
+            putExtra(LlamaServerService.EXTRA_ENABLE_API, enableApi)
         }
 
         try {
+            isStartingServer = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(intent)
             } else {
                 startService(intent)
             }
             updateUIState(true)
+            updateChatUIState(true)
         } catch (e: Exception) {
+            isStartingServer = false
             Toast.makeText(this, "Erro ao iniciar serviço: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
     private fun stopServer() {
+        isStartingServer = false
         val intent = Intent(this, LlamaServerService::class.java).apply {
             action = LlamaServerService.ACTION_STOP
         }
@@ -511,22 +549,30 @@ class MainActivity : AppCompatActivity() {
         val ip = getDeviceIpAddress()
         val apiToken = binding.etApiToken.text.toString().trim()
 
+        val enableApi = binding.swEnableApiServer.isChecked
+
         if (isRunning) {
-            binding.tvStatusBadge.text = getString(R.string.status_running)
+            val apiActive = if (LlamaServerService.isRunning) LlamaServerService.isApiEnabled else enableApi
+            binding.tvStatusBadge.text = if (apiActive) getString(R.string.status_running) else "Chat Ativo (Sem API)"
             binding.tvStatusBadge.setBackgroundResource(R.drawable.status_badge_running)
-            binding.btnToggleServer.text = getString(R.string.btn_stop_server)
+            binding.btnToggleServer.text = if (apiActive) getString(R.string.btn_stop_server) else "Descarregar Modelo"
             binding.btnToggleServer.setBackgroundColor(ContextCompat.getColor(this, R.color.error_red))
 
-            binding.cardEndpoints.visibility = View.VISIBLE
-            binding.tvEndpointLocal.text = "Localhost: http://localhost:$port/v1/chat/completions"
-            binding.tvEndpointLan.text = "Rede Wi-Fi: http://$ip:$port/v1/chat/completions"
+            if (apiActive) {
+                binding.cardEndpoints.visibility = View.VISIBLE
+                binding.tvEndpointLocal.text = "Localhost: http://localhost:$port/v1/chat/completions"
+                binding.tvEndpointLan.text = "Rede Wi-Fi: http://$ip:$port/v1/chat/completions"
 
-            val authHeader = if (apiToken.isNotEmpty()) "  -H \"Authorization: Bearer $apiToken\" \\\n" else ""
-            binding.tvCurlSample.text = """curl http://$ip:$port/v1/chat/completions \
+                val authHeader = if (apiToken.isNotEmpty()) "  -H \"Authorization: Bearer $apiToken\" \\\n" else ""
+                binding.tvCurlSample.text = """curl http://$ip:$port/v1/chat/completions \
   -H "Content-Type: application/json" \
 ${authHeader}  -d '{"messages":[{"role":"user","content":"Olá!"}],"stream":true}'"""
+            } else {
+                binding.cardEndpoints.visibility = View.GONE
+            }
 
             binding.btnSelectModel.isEnabled = false
+            binding.swEnableApiServer.isEnabled = false
             binding.etPort.isEnabled = false
             binding.etThreads.isEnabled = false
             binding.etContextSize.isEnabled = false
@@ -538,17 +584,18 @@ ${authHeader}  -d '{"messages":[{"role":"user","content":"Olá!"}],"stream":true
         } else {
             binding.tvStatusBadge.text = getString(R.string.status_stopped)
             binding.tvStatusBadge.setBackgroundResource(R.drawable.status_badge_stopped)
-            binding.btnToggleServer.text = getString(R.string.btn_start_server)
+            binding.btnToggleServer.text = if (enableApi) getString(R.string.btn_start_server) else "Carregar Modelo (Somente Chat)"
             binding.btnToggleServer.setBackgroundColor(ContextCompat.getColor(this, R.color.primary_accent))
 
             binding.cardEndpoints.visibility = View.GONE
 
             binding.btnSelectModel.isEnabled = true
-            binding.etPort.isEnabled = true
+            binding.swEnableApiServer.isEnabled = true
+            binding.etPort.isEnabled = enableApi
             binding.etThreads.isEnabled = true
             binding.etContextSize.isEnabled = true
-            binding.etApiToken.isEnabled = true
-            binding.btnGenerateToken.isEnabled = true
+            binding.etApiToken.isEnabled = enableApi
+            binding.btnGenerateToken.isEnabled = enableApi
             binding.swDisableThink.isEnabled = true
             binding.swDisableStream.isEnabled = true
             binding.tvBackendInfo.text = LlamaEngine.loadedBackendName

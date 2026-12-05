@@ -51,7 +51,7 @@ mylocalai/
 │   │       │       ├── ggml-alloc.h     # Alocador estático de memória para tensores
 │   │       │       ├── ggml-opt.h       # Utilitários de otimização do GGML
 │   │       │       └── ggml-backend.h   # Interface abstrata para backends (CPU, GPU)
-│   │       ├── java/com/pocketpal/server/ # Código-fonte em Kotlin
+│   │       ├── java/com/mylocalai/server/ # Código-fonte em Kotlin
 │   │       │   ├── MainActivity.kt      # Controle da tela: tabs, status, seleção de arquivo, logs
 │   │       │   ├── LlamaServerService.kt# Foreground Service com WakeLock (mantém servidor ativo 24/7)
 │   │       │   ├── HttpApiServer.kt     # Servidor HTTP NanoHTTPD compatível com a API da OpenAI

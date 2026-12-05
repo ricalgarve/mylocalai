@@ -1,4 +1,4 @@
-package com.pocketpal.server
+package com.mylocalai.server
 
 import android.util.Log
 

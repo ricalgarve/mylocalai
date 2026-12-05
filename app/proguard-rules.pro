@@ -1,4 +1,4 @@
--keep class com.pocketpal.server.** { *; }
+-keep class com.mylocalai.server.** { *; }
 -keepclassmembers class * {
     native <methods>;
 }

@@ -4,12 +4,12 @@ plugins {
 }
 
 android {
-    namespace = "com.pocketpal.server"
+    namespace = "com.mylocalai.server"
     compileSdk = 34
     ndkVersion = "26.1.10909125"
 
     defaultConfig {
-        applicationId = "com.pocketpal.server"
+        applicationId = "com.mylocalai.server"
         minSdk = 26
         targetSdk = 34
         versionCode = 1
